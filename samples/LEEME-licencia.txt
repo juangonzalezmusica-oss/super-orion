@@ -1,0 +1,4 @@
+Samples de la capa C: Salamander Grand Piano V3, por Alexander Holm.
+Licencia: Creative Commons Attribution 3.0 (CC-BY 3.0) - https://creativecommons.org/licenses/by/3.0/
+Fuente usada: coleccion "salamander" del repositorio Tonejs/audio (una muestra cada 3 semitonos, A0-C8).
+Cambios: recortadas a 8 s con fundido final y recodificadas en Ogg Vorbis.

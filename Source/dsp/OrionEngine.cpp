@@ -37,6 +37,14 @@ namespace orion
         const float r0 = r.bi();
         const bool isB = lp.layer == 1;
         const float f0 = 440.0f * std::pow (2.0f, ((float) note - 69.0f) / 12.0f);
+        if (lp.layer == 2)
+        {
+            float fc = 900.0f * std::pow (2.0f, lp.tone * 4.6f);
+            fc *= std::exp (r0 * lp.var * 0.9f);
+            fc *= 0.5f + 0.8f * vel;
+            fc *= std::pow (f0 / 262.0f, 0.25f);
+            return juce::jmin (fc, 19000.0f);
+        }
         float fc = (isB ? 650.0f : 420.0f) * std::pow (2.0f, lp.tone * 4.2f);
         fc *= std::exp (r0 * lp.var * 0.8f);
         fc *= 0.55f + 0.9f * vel;
@@ -52,22 +60,28 @@ namespace orion
         counter = 0;
         pedal = false;
         releaseCoef = std::exp (-1.0 / (sr * 0.32));
-        gA.reset (sr, 0.03); gB.reset (sr, 0.03); vol.reset (sr, 0.03);
+        gA.reset (sr, 0.03); gB.reset (sr, 0.03); gC.reset (sr, 0.03); vol.reset (sr, 0.03);
         setParams (params);
         gA.setCurrentAndTargetValue (gA.getTargetValue());
         gB.setCurrentAndTargetValue (gB.getTargetValue());
+        gC.setCurrentAndTargetValue (gC.getTargetValue());
         vol.setCurrentAndTargetValue (vol.getTargetValue());
         reverb.setSampleRate (sr);
         reverb.reset();
-        gAbuf.assign (8192, 0.0f); gBbuf.assign (8192, 0.0f); volBuf.assign (8192, 0.0f);
+        gAbuf.assign (8192, 0.0f); gBbuf.assign (8192, 0.0f); gCbuf.assign (8192, 0.0f); volBuf.assign (8192, 0.0f);
     }
 
     void Engine::setParams (const Params& p)
     {
         params = p;
+        // BLEND reparte entre A y B; si una esta apagada, la otra suena entera
         const float a = p.blend * juce::MathConstants<float>::halfPi;
-        gA.setTargetValue (std::cos (a));
-        gB.setTargetValue (std::sin (a));
+        float ga = std::cos (a), gb = std::sin (a);
+        if (! p.aOn) { ga = 0.0f; gb = p.bOn ? 1.0f : 0.0f; }
+        if (! p.bOn) { gb = 0.0f; ga = p.aOn ? 1.0f : 0.0f; }
+        gA.setTargetValue (ga);
+        gB.setTargetValue (gb);
+        gC.setTargetValue (p.cOn ? p.cLevel * 1.4f : 0.0f);
         vol.setTargetValue (juce::Decibels::decibelsToGain (p.volumeDb));
 
         juce::Reverb::Parameters rp;
@@ -180,6 +194,57 @@ namespace orion
     }
 
     //==========================================================================
+    void Engine::buildSample (SampleLayer& S, const LayerParams& lp, int note, float vel)
+    {
+        S.s = nullptr;
+        if (bank == nullptr || bank->empty()) return;
+
+        Rng r (hashKey (lp.seed, note, 2));
+        const float v = lp.var;
+        r.bi();   // r0 (corte), igual que en layerCutoff
+        auto u = [&r] { return r.bi() * 0.5f + 0.5f; };   // 0..1
+
+        // 1. Que grabacion usa la tecla: a veces una vecina estirada (otro color, otro "cuerpo")
+        const float pick = u();
+        const int rank = pick < v * 0.15f ? 2 : (pick < v * 0.55f ? 1 : 0);
+        S.s = bank->nearest (note, rank);
+        if (S.s == nullptr) return;
+
+        // 2. Afinacion "a mano" y vaiven lento como de cinta
+        const double cents = (double) (r.bi() * v * 6.0f);
+        S.inc = std::pow (2.0, ((double) (note - S.s->root) + cents / 100.0) / 12.0) * S.s->sampleRate / sr;
+        S.wobDepth = (double) (v * u() * 5.0f) / 1200.0 * 0.6931471805599453;   // en "ln" de ratio
+        S.wobInc = twoPi * (0.2 + 1.0 * (double) u()) / sr;
+        S.wobPhase = twoPi * (double) u();
+
+        // 3. Arranque: se salta un poquito del golpe y entra mas suave
+        S.pos = (double) (u() * v * 0.012f) * S.s->sampleRate;
+        S.fade = 0.0;
+        S.fadeCoef = 1.0 - std::exp (-1.0 / (sr * 0.001 * (1.5 + (double) (u() * v * 25.0f))));
+
+        // 4. Filtro de fieltro (SVF paso bajo)
+        const double fc = juce::jmin ((double) layerCutoff (lp, note, vel), 0.45 * sr);
+        const double g = std::tan (juce::MathConstants<double>::pi * fc / sr);
+        const double k = 1.2;
+        S.a1 = 1.0 / (1.0 + g * (g + k)); S.a2 = g * S.a1; S.a3 = g * S.a2;
+
+        // 5. Campana de "cuerpo": cada tecla resuena en un sitio distinto
+        const double pf = 250.0 * std::pow (2.0, 3.3 * (double) u());
+        const double pdB = (double) (r.bi() * v * 7.0f);
+        const double A = std::pow (10.0, pdB / 40.0), w0 = twoPi * pf / sr, alpha = std::sin (w0) / (2.0 * 1.2);
+        const double a0 = 1.0 + alpha / A;
+        S.b0 = (1.0 + alpha * A) / a0; S.b1 = (-2.0 * std::cos (w0)) / a0; S.b2 = (1.0 - alpha * A) / a0;
+        S.c1 = (-2.0 * std::cos (w0)) / a0; S.c2 = (1.0 - alpha / A) / a0;
+
+        // 6. Duracion (DECAY) y panorama
+        const double T = (0.8 + 14.0 * std::pow ((double) lp.decay, 1.5)) * std::exp ((double) (r.bi() * v * 0.5f));
+        S.decay = 1.0;
+        S.decayCoef = std::exp (-6.907755 / (T * sr));
+        const float pan = juce::jlimit (-1.0f, 1.0f, r.bi() * v * 0.45f);
+        S.panL = juce::jmin (1.0f, 1.0f - pan); S.panR = juce::jmin (1.0f, 1.0f + pan);
+        S.gain = std::pow (vel, 1.3f) * S.s->gain;
+    }
+
     void Engine::noteOn (int note, float velocity)
     {
         // Misma tecla ya sonando: se reutiliza su voz
@@ -198,8 +263,13 @@ namespace orion
         auto& v = *target;
         v.active = true; v.held = true; v.sustained = false; v.releasing = false;
         v.note = note; v.env = 1.0; v.order = ++counter;
-        buildLayer (v.layer[0], { params.aTone, params.aDecay, params.aVar, 0, params.seed }, note, velocity);
-        buildLayer (v.layer[1], { params.bTone, params.bDecay, params.bVar, 1, params.seed }, note, velocity);
+        // Las capas apagadas no se calculan (no gastan CPU)
+        if (params.aOn) buildLayer (v.layer[0], { params.aTone, params.aDecay, params.aVar, 0, params.seed }, note, velocity);
+        else            v.layer[0] = Layer();
+        if (params.bOn) buildLayer (v.layer[1], { params.bTone, params.bDecay, params.bVar, 1, params.seed }, note, velocity);
+        else            v.layer[1] = Layer();
+        v.smp = SampleLayer();
+        if (params.cOn) buildSample (v.smp, { params.cTone, params.cDecay, params.cVar, 2, params.seed }, note, velocity);
     }
 
     void Engine::releaseVoice (Voice& v) { v.releasing = true; v.held = false; v.sustained = false; }
@@ -249,7 +319,12 @@ namespace orion
         auto& B = v.layer[1];
         const float* ga = gAbuf.data();
         const float* gb = gBbuf.data();
+        const float* gc = gCbuf.data();
         uint32_t ns = noiseState;
+        auto& S = v.smp;
+        const int sLen = S.s != nullptr ? S.s->data.getNumSamples() - 3 : 0;
+        const float* sd0 = S.s != nullptr ? S.s->data.getReadPointer (0) : nullptr;
+        const float* sd1 = S.s != nullptr ? S.s->data.getReadPointer (1) : nullptr;
 
         for (int i = 0; i < n; ++i)
         {
@@ -280,16 +355,59 @@ namespace orion
 
             const double a = (sa * A.atk + A.noiseLp) * (double) ga[i];
             const double b = (sb * B.atk + B.noiseLp) * (double) gb[i];
+            double cl = 0.0, cr = 0.0;
+            if (S.s != nullptr)
+            {
+                const int ip = (int) S.pos;
+                if (ip >= sLen) S.s = nullptr;
+                else
+                {
+                    // Hermite de 4 puntos
+                    const double t = S.pos - (double) ip;
+                    auto herm = [t] (const float* d, int k)
+                    {
+                        const double xm = d[k > 0 ? k - 1 : 0], x0 = d[k], x1 = d[k + 1], x2 = d[k + 2];
+                        const double c1 = 0.5 * (x1 - xm), c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2, c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);
+                        return ((c3 * t + c2) * t + c1) * t + x0;
+                    };
+                    double in[2] = { herm (sd0, ip), herm (sd1, ip) };
+                    S.wobPhase += S.wobInc;
+                    S.pos += S.inc * (1.0 + S.wobDepth * std::sin (S.wobPhase));
+
+                    for (int ch = 0; ch < 2; ++ch)
+                    {
+                        // campana (TDF2)
+                        const double x = in[ch];
+                        const double y = S.b0 * x + S.z1[ch];
+                        S.z1[ch] = S.b1 * x - S.c1 * y + S.z2[ch];
+                        S.z2[ch] = S.b2 * x - S.c2 * y;
+                        // paso bajo (SVF)
+                        const double v3 = y - S.ic2[ch];
+                        const double v1 = S.a1 * S.ic1[ch] + S.a2 * v3;
+                        const double v2 = S.ic2[ch] + S.a2 * S.ic1[ch] + S.a3 * v3;
+                        S.ic1[ch] = 2.0 * v1 - S.ic1[ch];
+                        S.ic2[ch] = 2.0 * v2 - S.ic2[ch];
+                        in[ch] = v2;
+                    }
+                    S.fade += (1.0 - S.fade) * S.fadeCoef;
+                    S.decay *= S.decayCoef;
+                    const double gsm = (double) S.gain * S.fade * S.decay * (double) gc[i];
+                    cl = in[0] * gsm * S.panL;
+                    cr = in[1] * gsm * S.panR;
+                }
+            }
+
             const double e = v.env;
-            outL[i] += (float) (e * (a * A.panL + b * B.panL));
-            outR[i] += (float) (e * (a * A.panR + b * B.panR));
+            outL[i] += (float) (e * (a * A.panL + b * B.panL + cl));
+            outR[i] += (float) (e * (a * A.panR + b * B.panR + cr));
 
             if (v.releasing) v.env *= releaseCoef;
         }
         noiseState = ns;
 
         // Voz agotada: se libera
-        if (v.env < 1.0e-4 || (energyOf (A) + energyOf (B)) < 1.0e-12)
+        const bool sampleDone = S.s == nullptr || S.decay < 1.0e-4;
+        if (v.env < 1.0e-4 || ((energyOf (A) + energyOf (B)) < 1.0e-12 && sampleDone))
             v.active = false;
     }
 
@@ -304,6 +422,7 @@ namespace orion
             {
                 gAbuf[(size_t) i] = gA.getNextValue();
                 gBbuf[(size_t) i] = gB.getNextValue();
+                gCbuf[(size_t) i] = gC.getNextValue();
                 volBuf[(size_t) i] = vol.getNextValue();
             }
             std::fill (L + done, L + done + c, 0.0f);

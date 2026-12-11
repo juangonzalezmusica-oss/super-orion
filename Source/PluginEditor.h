@@ -10,6 +10,7 @@ namespace UI
     const juce::Colour ice        { 0xff7fcaff };
     const juce::Colour rose       { 0xffff9cc4 };
     const juce::Colour ink        { 0xffe9ecff };
+    const juce::Colour sage       { 0xff9fe6bd };
 
     class OrionLookAndFeel : public juce::LookAndFeel_V4
     {
@@ -32,6 +33,17 @@ namespace UI
         juce::Label label;
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     };
+
+    // Boton de encendido de cada capa (pastilla ON / OFF)
+    class PowerButton : public juce::Button
+    {
+    public:
+        PowerButton (juce::AudioProcessorValueTreeState&, const char* paramID, juce::Colour accent);
+        void paintButton (juce::Graphics&, bool over, bool down) override;
+    private:
+        juce::Colour accent;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> attach;
+    };
 }
 
 class OrionEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -41,6 +53,7 @@ public:
     ~OrionEditor() override;
 
     void paint (juce::Graphics&) override;
+    void paintOverChildren (juce::Graphics&) override;
     void resized() override;
 
 private:
@@ -51,13 +64,14 @@ private:
     OrionProcessor& proc;
     UI::OrionLookAndFeel lnf;
 
-    UI::KnobUnit aTone, aDecay, aVar, bTone, bDecay, bVar, blend, seed, space, volume;
+    UI::KnobUnit aTone, aDecay, aVar, bTone, bDecay, bVar, cTone, cDecay, cVar, cLevel, blend, seed, space, volume;
+    UI::PowerButton aPower, bPower, cPower;
     juce::MidiKeyboardComponent keyboard;
     juce::ComboBox presetBox;
 
     juce::Image background;
-    juce::Rectangle<int> cardA, cardMid, cardB;
-    juce::Rectangle<float> profileA, profileB;
+    juce::Rectangle<int> cardA, cardB, cardC, cardMid;
+    juce::Rectangle<float> profileA, profileB, profileC;
     orion::Params lastParams;
     float lastScale = 0.0f;
 };

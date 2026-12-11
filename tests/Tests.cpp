@@ -1,6 +1,7 @@
 #include "dsp/OrionEngine.h"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -10,9 +11,11 @@ using namespace orion;
 static int failures = 0;
 #define CHECK(c, msg) do { if (! (c)) { std::printf ("  FALLA: %s\n", msg); ++failures; } } while (0)
 
+static std::shared_ptr<const SampleBank> theBank() { static auto b = SampleBank::get(); return b; }
+
 static std::vector<float> renderNote (Params p, int note, double seconds, double sr = 48000.0)
 {
-    Engine e; e.prepare (sr); e.setParams (p);
+    Engine e; e.setBank (theBank()); e.prepare (sr); e.setParams (p);
     e.noteOn (note, 0.8f);
     const int n = (int) (seconds * sr);
     std::vector<float> L ((size_t) n), R ((size_t) n);
@@ -45,10 +48,11 @@ static double spreadAround (const Params& p)
     return std::sqrt (s / N);
 }
 
-static int renderDemo (const char* path)
+static int renderDemo (const char* path, const char* mode)
 {
     Params p; p.space = 0.35f; p.aVar = 0.45f; p.bVar = 0.6f; p.blend = 0.4f;
-    Engine e; e.prepare (44100.0); e.setParams (p);
+    if (juce::String (mode) == "c") { p.aOn = false; p.bOn = false; p.cOn = true; p.cLevel = 0.9f; p.cVar = 0.5f; }
+    Engine e; e.setBank (theBank()); e.prepare (44100.0); e.setParams (p);
     const int total = 44100 * 26;
     juce::AudioBuffer<float> out (2, total);
     // Frase lenta: Am - F - C - G, arpegiada y con melodia arriba
@@ -88,11 +92,11 @@ static int renderDemo (const char* path)
 
 int main (int argc, char** argv)
 {
-    if (argc > 2 && juce::String (argv[1]) == "--wav") return renderDemo (argv[2]);
+    if (argc > 2 && juce::String (argv[1]) == "--wav") return renderDemo (argv[2], argc > 3 ? argv[3] : "");
 
     std::printf ("[1] Nivel y estabilidad\n");
     {
-        Params p; Engine e; e.prepare (48000); e.setParams (p);
+        Params p; Engine e; e.setBank (theBank()); e.prepare (48000); e.setParams (p);
         double peak = 0; bool finite = true;
         std::vector<float> L (256), R (256);
         for (int blk = 0; blk < 48000 * 20 / 256; ++blk)
@@ -122,7 +126,7 @@ int main (int argc, char** argv)
 
     std::printf ("[3] VARIA: cuanto se diferencian las teclas\n");
     {
-        Params p; p.blend = 0.0f;
+        Params p; p.blend = 0.0f; p.cOn = false;
         p.aVar = 0.0f; const double s0 = spreadAround (p);
         p.aVar = 0.5f; const double s5 = spreadAround (p);
         p.aVar = 1.0f; const double s10 = spreadAround (p);
@@ -134,7 +138,7 @@ int main (int argc, char** argv)
 
     std::printf ("[4] Capas A y B suenan distinto y el BLEND las mezcla\n");
     {
-        Params p; p.blend = 0.0f; auto a = renderNote (p, 60, 0.5);
+        Params p; p.cOn = false; p.blend = 0.0f; auto a = renderNote (p, 60, 0.5);
         p.blend = 1.0f; auto b = renderNote (p, 60, 0.5);
         p.blend = 0.5f; auto m = renderNote (p, 60, 0.5);
         double dab = 0; for (size_t i = 0; i < a.size(); ++i) dab += std::abs (a[i] - b[i]);
@@ -143,9 +147,44 @@ int main (int argc, char** argv)
         CHECK (std::abs (brightness (m) - brightness (a)) > 1e-6 && std::abs (brightness (m) - brightness (b)) > 1e-6, "el blend no mezcla");
     }
 
+    std::printf ("[4b] Capa C: piano real con una tecla distinta cada vez\n");
+    {
+        std::printf ("  muestras cargadas: %d\n", (int) theBank()->size());
+        CHECK (theBank()->size() >= 28, "faltan muestras");
+        Params p; p.aOn = false; p.bOn = false; p.cOn = true;
+        auto c = renderNote (p, 60, 1.0);
+        double e = 0; float pk = 0; bool fin = true;
+        for (auto x : c) { e += (double) x * x; pk = std::max (pk, std::abs (x)); fin = fin && std::isfinite (x); }
+        std::printf ("  capa C sola: pico %.3f  rms %.4f\n", pk, std::sqrt (e / (double) c.size()));
+        CHECK (fin, "capa C no finita");
+        CHECK (pk > 0.05f && pk < 1.0f, "capa C sin nivel o saturando");
+        // Las grabaciones ya varian solas de tecla a tecla; VARIA debe alejar cada tecla de su sonido "neutro"
+        double rel = 0.0; int cnt = 0;
+        for (int n = 48; n <= 72; n += 3)
+        {
+            Params q0 = p, q1 = p; q0.cVar = 0.0f; q1.cVar = 1.0f;
+            auto x0 = renderNote (q0, n, 0.5), x1 = renderNote (q1, n, 0.5);
+            double d = 0, ref = 0;
+            for (size_t i = 0; i < x0.size(); ++i) { d += std::abs (x0[i] - x1[i]); ref += std::abs (x0[i]); }
+            rel += d / std::max (1e-9, ref); ++cnt;
+        }
+        rel /= cnt;
+        std::printf ("  cambio medio por tecla con VARIA 0 -> 100: %.2f\n", rel);
+        CHECK (rel > 0.5, "VARIA de C apenas se nota");
+
+        Params off; off.aOn = off.bOn = off.cOn = false; off.space = 0.0f;
+        auto z = renderNote (off, 60, 0.3);
+        float zp = 0; for (auto x : z) zp = std::max (zp, std::abs (x));
+        CHECK (zp < 1.0e-6f, "con todo apagado suena algo");
+        Params onlyA; onlyA.bOn = false; onlyA.cOn = false; onlyA.blend = 1.0f;   // B apagada: A suena entera
+        auto a = renderNote (onlyA, 60, 0.3);
+        float ap = 0; for (auto x : a) ap = std::max (ap, std::abs (x));
+        CHECK (ap > 0.05f, "con B apagada la A no suena");
+    }
+
     std::printf ("[5] Liberacion de voces\n");
     {
-        Params p; Engine e; e.prepare (48000); e.setParams (p);
+        Params p; Engine e; e.setBank (theBank()); e.prepare (48000); e.setParams (p);
         std::vector<float> L (256), R (256);
         for (int n = 40; n < 52; ++n) e.noteOn (n, 0.7f);
         for (int i = 0; i < 20; ++i) e.render (L.data(), R.data(), 256);
@@ -162,7 +201,7 @@ int main (int argc, char** argv)
     std::printf ("[6] CPU\n");
     {
         Params p; p.aVar = 1; p.bVar = 1; p.space = 0.5f;
-        Engine e; e.prepare (48000); e.setParams (p);
+        Engine e; e.setBank (theBank()); e.prepare (48000); e.setParams (p);
         for (int n = 0; n < 16; ++n) e.noteOn (36 + n * 3, 0.9f);
         std::vector<float> L (512), R (512);
         const int blocks = 48000 * 10 / 512;

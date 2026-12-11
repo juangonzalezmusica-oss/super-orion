@@ -35,8 +35,14 @@ juce_add_plugin(SuperOrion
     AU_MAIN_TYPE kAudioUnitType_MusicDevice
     VST3_CATEGORIES Instrument Synth)
 
+# Samples de la capa C (dentro del plugin, no hace falta instalar nada aparte)
+file(GLOB SO_SAMPLES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/samples/*.ogg")
+juce_add_binary_data(SuperOrionSamples HEADER_NAME BinaryData.h NAMESPACE BinaryData SOURCES ${SO_SAMPLES})
+set_target_properties(SuperOrionSamples PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
 target_sources(SuperOrion PRIVATE
     Source/dsp/OrionEngine.cpp
+    Source/dsp/SampleBank.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -48,17 +54,17 @@ set(SO_DEFS
 
 target_compile_definitions(SuperOrion PUBLIC ${SO_DEFS})
 target_link_libraries(SuperOrion
-    PRIVATE juce::juce_audio_utils juce::juce_dsp
+    PRIVATE SuperOrionSamples juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
     PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
 option(SO_BUILD_TESTS "Compilar tests de DSP" OFF)
 if(SO_BUILD_TESTS)
     juce_add_console_app(SuperOrionTests PRODUCT_NAME "SuperOrionTests")
-    target_sources(SuperOrionTests PRIVATE tests/Tests.cpp Source/dsp/OrionEngine.cpp)
+    target_sources(SuperOrionTests PRIVATE tests/Tests.cpp Source/dsp/OrionEngine.cpp Source/dsp/SampleBank.cpp)
     target_include_directories(SuperOrionTests PRIVATE Source)
     target_compile_definitions(SuperOrionTests PRIVATE ${SO_DEFS})
     target_link_libraries(SuperOrionTests
-        PRIVATE juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
+        PRIVATE SuperOrionSamples juce::juce_audio_utils juce::juce_audio_formats juce::juce_dsp
         PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 endif()
 

@@ -8,6 +8,9 @@ namespace PID
 {
     inline constexpr auto aTone = "aTone";   inline constexpr auto aDecay = "aDecay";   inline constexpr auto aVar = "aVar";
     inline constexpr auto bTone = "bTone";   inline constexpr auto bDecay = "bDecay";   inline constexpr auto bVar = "bVar";
+    inline constexpr auto cTone = "cTone";   inline constexpr auto cDecay = "cDecay";   inline constexpr auto cVar = "cVar";
+    inline constexpr auto cLevel = "cLevel";
+    inline constexpr auto aOn = "aOn";       inline constexpr auto bOn = "bOn";         inline constexpr auto cOn = "cOn";
     inline constexpr auto blend = "blend";   inline constexpr auto seed = "seed";
     inline constexpr auto space = "space";   inline constexpr auto volume = "volume";
 }

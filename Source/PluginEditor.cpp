@@ -103,10 +103,47 @@ namespace UI
     }
 }
 
+namespace UI
+{
+    PowerButton::PowerButton (AudioProcessorValueTreeState& s, const char* id, Colour a) : Button (id), accent (a)
+    {
+        setClickingTogglesState (true);
+        attach = std::make_unique<AudioProcessorValueTreeState::ButtonAttachment> (s, id, *this);
+    }
+
+    void PowerButton::paintButton (Graphics& g, bool over, bool)
+    {
+        auto r = getLocalBounds().toFloat().reduced (1.5f);
+        const bool on = getToggleState();
+        const float rad = r.getHeight() * 0.5f;
+        if (on)
+        {
+            g.setColour (accent.withAlpha (0.25f));
+            g.fillRoundedRectangle (r.expanded (1.0f), rad + 1.0f);
+            g.setColour (accent);
+            g.fillRoundedRectangle (r, rad);
+        }
+        else
+        {
+            g.setColour (Colour (0xff0b0e2a));
+            g.fillRoundedRectangle (r, rad);
+            g.setColour (ink.withAlpha (over ? 0.6f : 0.35f));
+            g.drawRoundedRectangle (r, rad, 1.2f);
+        }
+        // puntito de "led"
+        const float d = r.getHeight() * 0.36f;
+        g.setColour (on ? Colour (0xff10132f) : ink.withAlpha (0.35f));
+        g.fillEllipse (r.getX() + rad - d * 0.5f, r.getCentreY() - d * 0.5f, d, d);
+        g.setFont (FontOptions (12.0f, Font::bold));
+        g.setColour (on ? Colour (0xff10132f) : ink.withAlpha (0.6f));
+        g.drawText (on ? "ON" : "OFF", r.withTrimmedLeft (rad + d * 0.4f), Justification::centred);
+    }
+}
+
 //==============================================================================
 namespace
 {
-    constexpr int W = 920, H = 590;
+    constexpr int W = 1160, H = 600;
     constexpr int lowKey = 36, highKey = 96;
 }
 
@@ -114,8 +151,11 @@ OrionEditor::OrionEditor (OrionProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       aTone  (p.apvts, PID::aTone,  "TONE",   UI::gold), aDecay (p.apvts, PID::aDecay, "DECAY", UI::gold), aVar (p.apvts, PID::aVar, "VARIA", UI::rose),
       bTone  (p.apvts, PID::bTone,  "TONE",   UI::ice),  bDecay (p.apvts, PID::bDecay, "DECAY", UI::ice),  bVar (p.apvts, PID::bVar, "VARIA", UI::rose),
+      cTone  (p.apvts, PID::cTone,  "TONE",   UI::sage), cDecay (p.apvts, PID::cDecay, "DECAY", UI::sage), cVar (p.apvts, PID::cVar, "VARIA", UI::rose),
+      cLevel (p.apvts, PID::cLevel, "NIVEL",  UI::sage),
       blend  (p.apvts, PID::blend,  "BLEND  A < > B", UI::ink),
       seed   (p.apvts, PID::seed,   "ORION",  UI::rose), space (p.apvts, PID::space, "SPACE", UI::ink), volume (p.apvts, PID::volume, "VOL", UI::ink),
+      aPower (p.apvts, PID::aOn, UI::gold), bPower (p.apvts, PID::bOn, UI::ice), cPower (p.apvts, PID::cOn, UI::sage),
       keyboard (p.keyState, MidiKeyboardComponent::horizontalKeyboard)
 {
     setLookAndFeel (&lnf);
@@ -125,8 +165,13 @@ OrionEditor::OrionEditor (OrionProcessor& p)
     seed.slider.updateText();
     seed.slider.setTooltip ("Cambia el numero para repartir los timbres de otra forma entre las teclas");
 
-    for (auto* k : { &aTone, &aDecay, &aVar, &bTone, &bDecay, &bVar, &blend, &seed, &space, &volume })
+    for (auto* k : { &aTone, &aDecay, &aVar, &bTone, &bDecay, &bVar, &cTone, &cDecay, &cVar, &cLevel, &blend, &seed, &space, &volume })
         addAndMakeVisible (*k);
+    for (auto* b : { &aPower, &bPower, &cPower })
+    {
+        addAndMakeVisible (*b);
+        b->onStateChange = [this] { repaint(); };
+    }
 
     keyboard.setAvailableRange (lowKey, highKey);
     keyboard.setScrollButtonsVisible (false);
@@ -157,38 +202,42 @@ void OrionEditor::timerCallback()
     if (std::memcmp (&p, &lastParams, sizeof (p)) != 0)
     {
         lastParams = p;
-        repaint (cardA.getUnion (cardB));
+        repaint();
     }
 }
 
 void OrionEditor::resized()
 {
-    cardA   = { 24, 100, 300, 310 };
-    cardMid = { 340, 100, 240, 310 };
-    cardB   = { 596, 100, 300, 310 };
+    cardA   = { 24,  100, 270, 310 };
+    cardB   = { 306, 100, 270, 310 };
+    cardC   = { 588, 100, 330, 310 };
+    cardMid = { 930, 100, 206, 310 };
 
-    auto row3 = [] (Rectangle<int> card, UI::KnobUnit& a, UI::KnobUnit& b, UI::KnobUnit& c)
+    auto row = [] (Rectangle<int> card, std::initializer_list<UI::KnobUnit*> knobs)
     {
-        const int w = (card.getWidth() - 20) / 3;
-        const int y = card.getY() + 50;
-        a.setBounds (card.getX() + 10,         y, w, 142);
-        b.setBounds (card.getX() + 10 + w,     y, w, 142);
-        c.setBounds (card.getX() + 10 + w * 2, y, w, 142);
+        const int n = (int) knobs.size();
+        const int w = (card.getWidth() - 16) / n;
+        int i = 0;
+        for (auto* k : knobs) k->setBounds (card.getX() + 8 + w * i++, card.getY() + 54, w, 138);
     };
-    row3 (cardA, aTone, aDecay, aVar);
-    row3 (cardB, bTone, bDecay, bVar);
+    row (cardA, { &aTone, &aDecay, &aVar });
+    row (cardB, { &bTone, &bDecay, &bVar });
+    row (cardC, { &cTone, &cDecay, &cVar, &cLevel });
 
-    blend.setBounds (cardMid.getX() + 35, cardMid.getY() + 44, 170, 176);
-    const int sw = 72, sy = cardMid.getY() + 226;
-    seed.setBounds   (cardMid.getX() + 10,       sy, sw, 78);
-    space.setBounds  (cardMid.getX() + 10 + sw,  sy, sw, 78);
+    for (auto [btn, card] : { std::pair<UI::PowerButton*, Rectangle<int>> { &aPower, cardA }, { &bPower, cardB }, { &cPower, cardC } })
+        btn->setBounds (card.getRight() - 84, card.getY() + 14, 70, 26);
+
+    blend.setBounds (cardMid.getX() + 18, cardMid.getY() + 40, 170, 178);
+    const int sw = 62, sy = cardMid.getY() + 226;
+    seed.setBounds   (cardMid.getX() + 10,          sy, sw, 78);
+    space.setBounds  (cardMid.getX() + 10 + sw,     sy, sw, 78);
     volume.setBounds (cardMid.getX() + 10 + sw * 2, sy, sw, 78);
 
-    profileA = Rectangle<float> ((float) cardA.getX() + 14.0f, (float) cardA.getY() + 212.0f, (float) cardA.getWidth() - 28.0f, 70.0f);
-    profileB = profileA.withX ((float) cardB.getX() + 14.0f);
+    auto prof = [] (Rectangle<int> c) { return Rectangle<float> ((float) c.getX() + 14.0f, (float) c.getY() + 208.0f, (float) c.getWidth() - 28.0f, 70.0f); };
+    profileA = prof (cardA); profileB = prof (cardB); profileC = prof (cardC);
 
-    presetBox.setBounds (W - 24 - 190, 28, 190, 28);
-    keyboard.setBounds (24, 428, W - 48, 134);
+    presetBox.setBounds (W - 24 - 200, 28, 200, 28);
+    keyboard.setBounds (24, 432, W - 48, 140);
     keyboard.setKeyWidth ((float) (W - 48) / 36.0f);
     renderBackground();
 }
@@ -223,7 +272,7 @@ void OrionEditor::renderBackground()
 
     // Constelacion de Orion (arriba, entre el titulo y el selector)
     struct S { float x, y, r; Colour c; };
-    const Rectangle<float> box (520.0f, 12.0f, 130.0f, 76.0f);
+    const Rectangle<float> box (640.0f, 12.0f, 130.0f, 76.0f);
     auto P = [&] (float x, float y) { return Point<float> (box.getX() + x * box.getWidth(), box.getY() + y * box.getHeight()); };
     const Point<float> meissa = P (0.5f, 0.0f), betel = P (0.18f, 0.12f), bell = P (0.82f, 0.14f),
                        alnitak = P (0.40f, 0.52f), alnilam = P (0.5f, 0.5f), mintaka = P (0.6f, 0.48f),
@@ -249,7 +298,7 @@ void OrionEditor::renderBackground()
     g.drawText (String::fromUTF8 ("S U P E R   O R I O N"), 28, 18, 480, 40, Justification::centredLeft);
     g.setColour (UI::ink.withAlpha (0.55f));
     g.setFont (FontOptions (13.0f));
-    g.drawText ("soft keys  -  dos capas  -  cada tecla suena distinta", 30, 56, 480, 20, Justification::centredLeft);
+    g.drawText ("soft keys  -  tres capas  -  cada tecla suena distinta", 30, 56, 480, 20, Justification::centredLeft);
 
     // Tarjetas
     auto card = [&] (Rectangle<int> r, Colour accent, const String& title, const String& sub)
@@ -267,29 +316,35 @@ void OrionEditor::renderBackground()
         g.drawText (sub, r.getX() + 18, r.getY() + 30, 200, 18, Justification::centredLeft);
     };
     card (cardA, UI::gold, "CAPA A", "fieltro, suave, redondo");
-    card (cardMid, UI::ink, "MEZCLA", "");
     card (cardB, UI::ice, "CAPA B", "cristal, aire, rarito");
+    card (cardC, UI::sage, "CAPA C", "piano real grabado, organico");
+    card (cardMid, UI::ink, "MEZCLA", "");
 
     // Marco de los perfiles
-    for (auto pr : { profileA, profileB })
+    for (auto pr : { profileA, profileB, profileC })
     {
         g.setColour (Colour (0x55060820));
         g.fillRoundedRectangle (pr.expanded (4.0f, 4.0f), 10.0f);
     }
     g.setColour (UI::ink.withAlpha (0.45f));
     g.setFont (FontOptions (11.0f));
-    for (auto pr : { profileA, profileB })
+    for (auto pr : { profileA, profileB, profileC })
         g.drawText ("brillo de cada tecla (grave > agudo)", pr.getX() - 4.0f, pr.getBottom() + 7.0f, pr.getWidth(), 14.0f, Justification::centred);
 
     g.setColour (UI::ink.withAlpha (0.45f));
-    g.drawText ("VARIA = cuanto cambia cada tecla   -   ORION = otro reparto", cardMid.getX() - 80, cardMid.getBottom() + 2, cardMid.getWidth() + 160, 14, Justification::centred);
+    g.drawText ("VARIA = cuanto cambia cada tecla   -   ORION = otro reparto de timbres   -   BLEND mezcla A y B, NIVEL sube la C",
+                24, cardMid.getBottom() + 3, W - 48, 14, Justification::centred);
+    g.setColour (UI::ink.withAlpha (0.3f));
+    g.setFont (FontOptions (10.0f));
+    g.drawText ("Capa C: Salamander Grand Piano (Alexander Holm, CC-BY 3.0)", 24, H - 22, W - 48, 14, Justification::centredRight);
 }
 
 void OrionEditor::drawProfile (Graphics& g, Rectangle<float> area, int layer, Colour c) const
 {
     const auto& p = lastParams;
-    const orion::LayerParams lp { layer == 0 ? p.aTone : p.bTone, layer == 0 ? p.aDecay : p.bDecay,
-                                  layer == 0 ? p.aVar : p.bVar, layer, p.seed };
+    const orion::LayerParams lp { layer == 0 ? p.aTone : (layer == 1 ? p.bTone : p.cTone),
+                                  layer == 0 ? p.aDecay : (layer == 1 ? p.bDecay : p.cDecay),
+                                  layer == 0 ? p.aVar : (layer == 1 ? p.bVar : p.cVar), layer, p.seed };
     const int n = highKey - lowKey + 1;
     const float bw = area.getWidth() / (float) n;
     for (int i = 0; i < n; ++i)
@@ -309,4 +364,21 @@ void OrionEditor::paint (Graphics& g)
     g.drawImageTransformed (background, AffineTransform::scale (1.0f / lastScale));
     drawProfile (g, profileA, 0, UI::gold);
     drawProfile (g, profileB, 1, UI::ice);
+    drawProfile (g, profileC, 2, UI::sage);
+}
+
+// Capa apagada: tarjeta oscurecida (el boton de encender queda limpio)
+void OrionEditor::paintOverChildren (Graphics& g)
+{
+    for (auto [btn, card] : { std::pair<UI::PowerButton*, Rectangle<int>> { &aPower, cardA }, { &bPower, cardB }, { &cPower, cardC } })
+    {
+        if (btn->getToggleState()) continue;
+        Path p;
+        p.setUsingNonZeroWinding (false);
+        p.addRoundedRectangle (card.toFloat(), 20.0f);
+        auto hole = btn->getBounds().toFloat().reduced (1.0f);
+        p.addRoundedRectangle (hole, hole.getHeight() * 0.5f);
+        g.setColour (Colour (0xb0050716));
+        g.fillPath (p);
+    }
 }
