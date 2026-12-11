@@ -21,6 +21,21 @@ namespace orion
         }
     }
 
+    SampleBank::SampleBank()
+    {
+        loader = std::thread ([this]
+        {
+            load();
+            ready.store (true, std::memory_order_release);
+        });
+    }
+
+    SampleBank::~SampleBank()
+    {
+        cancel = true;
+        if (loader.joinable()) loader.join();
+    }
+
     std::shared_ptr<const SampleBank> SampleBank::get()
     {
         static std::mutex m;
@@ -28,7 +43,6 @@ namespace orion
         std::lock_guard<std::mutex> lock (m);
         if (auto s = cache.lock()) return s;
         auto bank = std::make_shared<SampleBank>();
-        bank->load();
         cache = bank;
         return bank;
     }
@@ -36,7 +50,8 @@ namespace orion
     void SampleBank::load()
     {
         juce::OggVorbisAudioFormat ogg;
-        for (int i = 0; i < BinaryData::namedResourceListSize; ++i)
+        juce::AudioBuffer<float> tmp;
+        for (int i = 0; i < BinaryData::namedResourceListSize && ! cancel; ++i)
         {
             const juce::String file (BinaryData::originalFilenames[i]);
             if (! file.startsWith ("sal_")) continue;
@@ -55,20 +70,29 @@ namespace orion
             s.root = root;
             s.sampleRate = reader->sampleRate;
             const int len = (int) reader->lengthInSamples;
-            s.data.setSize (2, len + 4);
-            s.data.clear();
-            reader->read (&s.data, 0, len, 0, true, true);
+            tmp.setSize (2, len + 4, false, false, true);
+            tmp.clear();
+            reader->read (&tmp, 0, len, 0, true, true);
 
             // Volumen parecido entre muestras (RMS del primer segundo)
             const int n = std::min (len, (int) s.sampleRate);
             double e = 0.0;
-            for (int ch = 0; ch < 2; ++ch)
+            for (int c = 0; c < 2; ++c)
             {
-                const float* d = s.data.getReadPointer (ch);
+                const float* d = tmp.getReadPointer (c);
                 for (int k = 0; k < n; ++k) e += (double) d[k] * d[k];
             }
             const double rms = std::sqrt (e / std::max (1, 2 * n));
-            s.gain = rms > 1.0e-6 ? (float) (0.12 / rms) : 1.0f;
+            s.gain = (rms > 1.0e-6 ? (float) (0.12 / rms) : 1.0f) / 32767.0f;
+
+            s.length = len + 4;
+            for (int c = 0; c < 2; ++c)
+            {
+                const float* d = tmp.getReadPointer (c);
+                s.ch[c].resize ((size_t) s.length);
+                for (int k = 0; k < s.length; ++k)
+                    s.ch[c][(size_t) k] = (int16_t) juce::jlimit (-32767, 32767, (int) std::lround (d[k] * 32767.0f));
+            }
             samples.push_back (std::move (s));
         }
         std::sort (samples.begin(), samples.end(), [] (const Sample& a, const Sample& b) { return a.root < b.root; });
@@ -76,7 +100,7 @@ namespace orion
 
     const Sample* SampleBank::nearest (int note, int rank) const
     {
-        if (samples.empty()) return nullptr;
+        if (! isReady() || samples.empty()) return nullptr;
         // Sin reservar memoria: se llama desde el hilo de audio
         std::array<std::pair<int, int>, 64> d {};
         const int count = std::min ((int) samples.size(), 64);

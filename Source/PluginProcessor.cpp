@@ -35,9 +35,16 @@ AudioProcessorValueTreeState::ParameterLayout OrionProcessor::createLayout()
     f (PID::bTone, "B Tone", 0.45f);   f (PID::bDecay, "B Decay", 0.6f);   f (PID::bVar, "B Variation", 0.5f);
     f (PID::cTone, "C Tone", 0.4f);   f (PID::cDecay, "C Decay", 0.55f);  f (PID::cVar, "C Variation", 0.4f);
     f (PID::cLevel, "C Level", 0.6f);
-    l.add (std::make_unique<AudioParameterBool> (ParameterID { PID::aOn, 1 }, "A On", true));
-    l.add (std::make_unique<AudioParameterBool> (ParameterID { PID::bOn, 1 }, "B On", true));
-    l.add (std::make_unique<AudioParameterBool> (ParameterID { PID::cOn, 1 }, "C On", true));
+    // Interruptores: parametro continuo con umbral 0.5 (asi el host guarda y recupera
+    // exactamente el mismo valor que ve; con booleanos algunos hosts se desincronizan)
+    auto onOff = [&] (const char* id, const char* name)
+    {
+        l.add (std::make_unique<AudioParameterFloat> (ParameterID { id, 1 }, name, NormalisableRange<float> (0.0f, 1.0f), 1.0f,
+                                                      AudioParameterFloatAttributes()
+                                                          .withStringFromValueFunction ([] (float v, int) { return v >= 0.5f ? String ("ON") : String ("OFF"); })
+                                                          .withValueFromStringFunction ([] (const String& t) { return t.trim().equalsIgnoreCase ("OFF") ? 0.0f : 1.0f; })));
+    };
+    onOff (PID::aOn, "A On"); onOff (PID::bOn, "B On"); onOff (PID::cOn, "C On");
     f (PID::blend, "Blend A-B", 0.35f);
     l.add (std::make_unique<AudioParameterInt> (ParameterID { PID::seed, 1 }, "Orion Seed", 1, 99, 7));
     f (PID::space, "Space", 0.25f);

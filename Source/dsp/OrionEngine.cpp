@@ -322,9 +322,9 @@ namespace orion
         const float* gc = gCbuf.data();
         uint32_t ns = noiseState;
         auto& S = v.smp;
-        const int sLen = S.s != nullptr ? S.s->data.getNumSamples() - 3 : 0;
-        const float* sd0 = S.s != nullptr ? S.s->data.getReadPointer (0) : nullptr;
-        const float* sd1 = S.s != nullptr ? S.s->data.getReadPointer (1) : nullptr;
+        const int sLen = S.s != nullptr ? S.s->length - 3 : 0;
+        const int16_t* sd0 = S.s != nullptr ? S.s->ch[0].data() : nullptr;
+        const int16_t* sd1 = S.s != nullptr ? S.s->ch[1].data() : nullptr;
 
         for (int i = 0; i < n; ++i)
         {
@@ -364,7 +364,7 @@ namespace orion
                 {
                     // Hermite de 4 puntos
                     const double t = S.pos - (double) ip;
-                    auto herm = [t] (const float* d, int k)
+                    auto herm = [t] (const int16_t* d, int k)
                     {
                         const double xm = d[k > 0 ? k - 1 : 0], x0 = d[k], x1 = d[k + 1], x2 = d[k + 2];
                         const double c1 = 0.5 * (x1 - xm), c2 = xm - 2.5 * x0 + 2.0 * x1 - 0.5 * x2, c3 = 0.5 * (x2 - xm) + 1.5 * (x0 - x1);

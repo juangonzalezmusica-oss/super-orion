@@ -11,7 +11,7 @@ using namespace orion;
 static int failures = 0;
 #define CHECK(c, msg) do { if (! (c)) { std::printf ("  FALLA: %s\n", msg); ++failures; } } while (0)
 
-static std::shared_ptr<const SampleBank> theBank() { static auto b = SampleBank::get(); return b; }
+static std::shared_ptr<const SampleBank> theBank() { static auto b = SampleBank::get(); b->waitUntilReady(); return b; }
 
 static std::vector<float> renderNote (Params p, int note, double seconds, double sr = 48000.0)
 {
@@ -94,6 +94,11 @@ int main (int argc, char** argv)
 {
     if (argc > 2 && juce::String (argv[1]) == "--wav") return renderDemo (argv[2], argc > 3 ? argv[3] : "");
 
+    {
+        const auto tb = juce::Time::getMillisecondCounterHiRes();
+        theBank();
+        std::printf ("[0] Carga de samples: %.0f ms\n", juce::Time::getMillisecondCounterHiRes() - tb);
+    }
     std::printf ("[1] Nivel y estabilidad\n");
     {
         Params p; Engine e; e.setBank (theBank()); e.prepare (48000); e.setParams (p);
